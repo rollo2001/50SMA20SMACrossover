@@ -1,0 +1,296 @@
+# region imports
+from AlgorithmImports import *
+# endregion
+
+# Import datetime
+import datetime
+
+class EnergeticMagentaBull(QCAlgorithm):
+
+    def initialize(self):
+
+        # Set start date
+        self.set_start_date(2024, 1, 1)
+
+        # Set end date
+        self.set_end_date(2025, 1, 1)
+
+        # Set cash
+        self.set_cash(100000)
+
+        # Set minimum time in universe to 0
+        self.universe_settings.minimum_time_in_universe = datetime.timedelta(days = 0)
+
+        # Set extended market hours to True
+        self.universe_settings.extended_market_hours = True
+
+        # Add universe
+        self.add_universe(self.universe_selection_method)
+
+        # Global symbols list
+        self.symbols_list = []
+
+        # SMA dictionary
+        self.SMA_10_dictionary = {}
+
+        self.SMA_30_dictionary = {}
+
+        # Consolidator dictionary
+        self.consolidator_dictionary = {}
+
+        # Warm up check
+        self.warm_up_check = False
+
+        # Add BRK.A
+        self.BRK_A_symbol = self.add_equity(ticker = "BRK.A").symbol
+
+        # Time to trade check
+        self.time_to_trade_check = False
+
+        # Start trading scheduled event
+        self.schedule.on(
+        self.date_rules.every_day(self.BRK_A_symbol),
+        self.time_rules.after_market_open(self.BRK_A_symbol, 30),
+        self.start_trading_function
+        )
+
+        # Stop trading scheduled event
+        self.schedule.on(
+        self.date_rules.every_day(self.BRK_A_symbol),
+        self.time_rules.before_market_close(self.BRK_A_symbol, 120),
+        self.stop_trading_function
+        )
+
+    def start_trading_function(self):
+
+        # Set time to trade check to True
+        self.time_to_trade_check = True
+    
+    def stop_trading_function(self):
+
+        # Set time to trade check to False
+        self.time_to_trade_check = False
+
+    def universe_selection_method(self, fundamental_list):
+
+        # Return list
+        return_list = []
+
+        # Loop
+        for fundamental_object in fundamental_list:
+
+            # If price above $5
+            if fundamental_object.price > 5:
+
+                # If EPS above 1
+                if fundamental_object.earning_reports.basic_eps.value > 1:
+
+                    # If D/E ratio = total debt / total equity is above 1
+                    if fundamental_object.financial_statements.balance_sheet.total_debt.value / fundamental_object.financial_statements.balance_sheet.total_equity.value > 1:
+
+                        # If ROE above 0.2
+                        if fundamental_object.operation_ratios.roe.value > 0.2:
+
+                            # If one-year revenue growth above 10%
+                            if fundamental_object.operation_ratios.revenue_growth.one_year > 0.1:
+
+                                # If one-year net income growth above 10%
+                                if fundamental_object.operation_ratios.net_income_growth.one_year > 0.1:
+
+                                    # # If company operates in semiconductors industry
+                                    # if fundamental_object.asset_classification.morningstar_industry_code == MorningstarIndustryCode.SEMICONDUCTORS:
+
+                                    # If fundamental object symbol is not BRK.A
+                                    if fundamental_object.symbol != self.BRK_A_symbol:
+
+                                        # Store symbol in return list
+                                        return_list.append(fundamental_object.symbol)
+        
+        # Loop symbols list
+        for symbol in self.symbols_list:
+
+            # Get open order tickets of symbol
+            open_order_tickets_symbol = list(self.transactions.get_open_order_tickets(symbol))
+
+            # If invested in symbol or has an open order ticket for symbol
+            if self.portfolio[symbol].invested == True or len(open_order_tickets_symbol) > 0:
+
+                # If symbol not in return list
+                if symbol not in return_list:
+
+                    # Add in
+                    return_list.append(symbol)
+
+        # Return return list
+        return return_list
+
+    def on_securities_changed(self, changes):
+
+        # Warm up check
+        self.warm_up_check = False
+
+        # Local list
+        local_list = []
+
+        # Iterate through the added securities.
+        for security in changes.added_securities:
+
+            # Get symbol of added equity
+            equity_symbol = security.symbol
+
+            # If symbol is not BRK.A
+            if equity_symbol != self.BRK_A_symbol:
+
+                # Store symbol in local list
+                local_list.append(equity_symbol)
+        
+        # Temporary SMA
+        temp_SMA = SimpleMovingAverage(50)
+
+        # SMA warm up period
+        SMA_warm_up_period = temp_SMA.warm_up_period * 5
+
+        # Historical data request
+        combined_history = self.history(tickers = local_list, periods = SMA_warm_up_period, resolution = Resolution.MINUTE)
+
+        # Loop local list
+        for symbol in local_list:
+
+            # Try
+            try:
+
+                # Add to symbols list
+                self.symbols_list.append(symbol)
+
+                # Add SMA to SMA dictionary
+                self.SMA_10_dictionary[symbol] = SimpleMovingAverage(10)
+
+                 # Add SMA to SMA dictionary
+                self.SMA_30_dictionary[symbol] = SimpleMovingAverage(30)
+
+                # Create consolidator
+                self.consolidator_dictionary[symbol] = TradeBarConsolidator(datetime.timedelta(minutes = 5))
+
+                # Assign receiver to consolidator
+                self.consolidator_dictionary[symbol].data_consolidated += self.receiver
+
+                # Register SMA_10
+                self.register_indicator(symbol = symbol, indicator = self.SMA_10_dictionary[symbol], consolidator = self.consolidator_dictionary[symbol])
+
+                # Register SMA_30
+                self.register_indicator(symbol = symbol, indicator = self.SMA_30_dictionary[symbol], consolidator = self.consolidator_dictionary[symbol])
+
+
+                # Retrieve symbol history
+                symbol_history = combined_history.loc[symbol]
+
+                # Loop symbol history
+                for time, row in symbol_history.iterrows():
+
+                    # Create tradebar with each row
+                    trade_bar = TradeBar(time - datetime.timedelta(minutes = 1), symbol, row.open, row.high, row.low, row.close, row.volume, datetime.timedelta(minutes = 1))
+
+                    # Update consolidator
+                    self.consolidator_dictionary[symbol].update(trade_bar)
+            
+            # Except
+            except:
+
+                # Remove from symbols list
+                self.symbols_list.remove(symbol)
+
+                # Unregister SMA
+                self.unregister_indicator(indicator = self.SMA_10_dictionary[symbol])
+
+                # Remove SMA from SMA dictionary
+                self.SMA_10_dictionary.pop(symbol)
+
+                self.unregister_indicator(indicator = self.SMA_30_dictionary[symbol])
+
+                # Remove SMA from SMA dictionary
+                self.SMA_30_dictionary.pop(symbol)
+
+                # Unregister consolidator
+                self.subscription_manager.remove_consolidator(symbol = symbol, consolidator = self.consolidator_dictionary[symbol])
+
+                # Remove consolidator from consolidator dictionary
+                self.consolidator_dictionary.pop(symbol)
+
+        # Iterate through the removed securities.
+        for security in changes.removed_securities:
+
+            # Get symbol of removed equity
+            symbol = security.symbol
+
+            # If symbol in symbols list
+            if symbol in self.symbols_list:
+
+                # Remove from symbols list
+                self.symbols_list.remove(symbol)
+
+                # Unregister SMA
+                self.unregister_indicator(indicator = self.SMA_10_dictionary[symbol])
+
+                # Remove SMA from SMA dictionary
+                self.SMA_10_dictionary.pop(symbol)
+
+                self.unregister_indicator(indicator = self.SMA_30_dictionary[symbol])
+
+                # Remove SMA from SMA dictionary
+                self.SMA_30_dictionary.pop(symbol)
+
+                # Unregister consolidator
+                self.subscription_manager.remove_consolidator(symbol = symbol, consolidator = self.consolidator_dictionary[symbol])
+
+                # Remove consolidator from consolidator dictionary
+                self.consolidator_dictionary.pop(symbol)
+        
+        # Warm up check
+        self.warm_up_check = True
+
+    def receiver(self, sender, bar):
+
+        # If warm up check is True
+        if self.warm_up_check == True:
+
+            # If time to trade 
+            if self.time_to_trade_check == True:
+
+                # Get symbol
+                symbol = bar.symbol
+
+                # Get open order tickets
+                open_order_tickets_symbol = list(self.transactions.get_open_order_tickets(symbol))
+
+                # If no open order tickets
+                if len(open_order_tickets_symbol) == 0:
+
+                    # If symbol's MACD is ready
+                    if self.SMA_10_dictionary[symbol].is_ready == True:
+
+                        if self.SMA_30_dictionary[symbol].is_ready == True:
+
+                            # If MACD current value above MACD signal value
+                            if self.SMA_10_dictionary[symbol].current.value > self.SMA_30_dictionary[symbol].current.value:
+
+                        
+
+                                # If not invested in symbol
+                                if self.portfolio[symbol].invested == False:
+
+                                    # Buy 10 shares
+                                    self.limit_order(symbol = symbol, limit_price = bar.close, quantity = 10)
+                        
+                                # If SMA current value below MACD signal value
+                                elif self.SMA_10_dictionary[symbol].current.value < self.SMA_30_dictionary[symbol].current.value:
+
+                                    # If invested in symbol
+                                    if self.portfolio[symbol].invested == True:
+
+                                        # Sell all holdings of symbol
+                                        self.limit_order(symbol = symbol, limit_price = bar.close, quantity = -self.portfolio[symbol].quantity)
+
+    def on_data(self, data: Slice):
+        
+        # Pass
+        pass
